@@ -5,7 +5,11 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,14 +29,16 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 
 public class MainActivity extends Activity {
 
     static final String URL = "https://tmmdte-sv.github.io/reservas/";
-    static final int REQ_ARCHIVO = 1, REQ_CAMARA = 2;
+    static final int REQ_ARCHIVO = 1, REQ_CAMARA = 2, REQ_NATIVO = 3;
 
     WebView w;
     ValueCallback<Uri[]> pendiente;
@@ -142,6 +148,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent d) {
         super.onActivityResult(req, res, d);
+        if (req == REQ_NATIVO) { procesarFotos(res, d); return; }
         if (req == REQ_ARCHIVO && pendiente != null) {
             Uri[] r = null;
             try {
@@ -176,8 +183,118 @@ public class MainActivity extends Activity {
         }
     }
 
+    void aPagina(final String json) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                w.evaluateJavascript("window.tmmPick(" + JSONObject.quote(json) + ")", null);
+            }
+        });
+    }
+
+    void procesarFotos(final int res, final Intent d) {
+        final ArrayList<Uri> us = new ArrayList<Uri>();
+        if (res == RESULT_OK && d != null) {
+            if (d.getClipData() != null) {
+                for (int k = 0; k < d.getClipData().getItemCount(); k++) us.add(d.getClipData().getItemAt(k).getUri());
+            } else if (d.getData() != null) {
+                us.add(d.getData());
+            }
+        }
+        if (us.isEmpty()) { aPagina("{\"t\":\"fin\"}"); return; }
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    aPagina("{\"t\":\"n\",\"n\":" + us.size() + "}");
+                    for (Uri u : us) {
+                        try {
+                            Bitmap bm = leerBitmap(u, 1080);
+                            if (bm == null) continue;
+                            String b64 = Base64.encodeToString(comprimir(bm, 1080, 80, 170), Base64.NO_WRAP);
+                            String th = Base64.encodeToString(comprimir(bm, 260, 70, 0), Base64.NO_WRAP);
+                            bm.recycle();
+                            aPagina("{\"t\":\"foto\",\"b64\":\"" + b64 + "\",\"thumb\":\"" + th + "\"}");
+                        } catch (final Throwable e) {
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    Toast.makeText(MainActivity.this, "No se pudo leer una foto: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    }
+                } finally {
+                    aPagina("{\"t\":\"fin\"}");
+                }
+            }
+        }).start();
+    }
+
+    Bitmap leerBitmap(Uri u, int max) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        InputStream is = getContentResolver().openInputStream(u);
+        BitmapFactory.decodeStream(is, null, o);
+        is.close();
+        int s = 1;
+        while (o.outWidth / (s * 2) >= max && o.outHeight / (s * 2) >= max) s *= 2;
+        o = new BitmapFactory.Options();
+        o.inSampleSize = s;
+        is = getContentResolver().openInputStream(u);
+        Bitmap b = BitmapFactory.decodeStream(is, null, o);
+        is.close();
+        if (b == null) return null;
+        int rot = 0;
+        try {
+            is = getContentResolver().openInputStream(u);
+            ExifInterface ex = new ExifInterface(is);
+            int or = ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+            if (or == 6) rot = 90; else if (or == 3) rot = 180; else if (or == 8) rot = 270;
+            is.close();
+        } catch (Throwable e) { }
+        if (rot != 0) {
+            Matrix m = new Matrix();
+            m.postRotate(rot);
+            Bitmap r = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+            if (r != b) b.recycle();
+            b = r;
+        }
+        return b;
+    }
+
+    byte[] comprimir(Bitmap b, int max, int q, int kb) {
+        float k = Math.min(1f, (float) max / Math.max(b.getWidth(), b.getHeight()));
+        Bitmap x = k < 1f ? Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * k), Math.round(b.getHeight() * k), true) : b;
+        byte[] r;
+        while (true) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            x.compress(Bitmap.CompressFormat.JPEG, q, bo);
+            r = bo.toByteArray();
+            if (kb <= 0 || r.length <= kb * 1024 || q <= 50) break;
+            q -= 5;
+        }
+        if (x != b) x.recycle();
+        return r;
+    }
+
     /** Lo que la pagina puede llamar: TMMAPP.compartir(json) */
     class Puente {
+        @JavascriptInterface
+        public void elegirFotos(final boolean multi) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("image/*");
+                        if (multi) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        startActivityForResult(Intent.createChooser(i, "Elegir fotos"), REQ_NATIVO);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "No se pudo abrir la galería: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        aPagina("{\"t\":\"fin\"}");
+                    }
+                }
+            });
+        }
+
         @JavascriptInterface
         public void compartir(final String json) {
             new Thread(new Runnable() {
