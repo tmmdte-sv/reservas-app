@@ -113,10 +113,17 @@ public class MainActivity extends Activity {
                 if (pendiente != null) pendiente.onReceiveValue(null);
                 pendiente = cb;
                 try {
-                    startActivityForResult(p.createIntent(), REQ_ARCHIVO);
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("image/*");
+                    if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    startActivityForResult(Intent.createChooser(i, "Elegir fotos"), REQ_ARCHIVO);
                 } catch (Exception e) {
                     pendiente = null;
-                    return false;
+                    cb.onReceiveValue(null);
+                    Toast.makeText(MainActivity.this, "No se pudo abrir la galería: " + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
                 return true;
             }
@@ -136,7 +143,21 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent d) {
         super.onActivityResult(req, res, d);
         if (req == REQ_ARCHIVO && pendiente != null) {
-            pendiente.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, d));
+            Uri[] r = null;
+            try {
+                r = WebChromeClient.FileChooserParams.parseResult(res, d);
+                if (r == null && res == RESULT_OK && d != null) {
+                    if (d.getClipData() != null) {
+                        r = new Uri[d.getClipData().getItemCount()];
+                        for (int k = 0; k < r.length; k++) r[k] = d.getClipData().getItemAt(k).getUri();
+                    } else if (d.getData() != null) {
+                        r = new Uri[]{d.getData()};
+                    }
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "No se pudieron leer las fotos: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+            pendiente.onReceiveValue(r);
             pendiente = null;
         }
     }
