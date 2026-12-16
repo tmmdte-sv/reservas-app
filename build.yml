@@ -1,0 +1,35 @@
+name: Armar APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Armar carpetas
+        run: bash prep.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Llave de firma (se guarda para que siempre sea la misma)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: llave-debug-reservas
+      - name: Compilar
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Renombrar
+        run: cp app/build/outputs/apk/debug/app-debug.apk Reservas-MM.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Reservas MM ${{ github.run_number }}
+          files: Reservas-MM.apk
